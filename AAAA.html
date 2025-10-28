@@ -1,0 +1,1498 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Редактор фасада (расширенная версия)</title>
+  <style>
+    :root { --bg:#1d1d1d; --panel:#2a2a2a; --line:#444; --text:#eee; --accent:#4caf50; }
+    html,body { height:100%; margin:0; }
+    body { background:var(--bg); color:var(--text); font-family:system-ui,Segoe UI,Roboto,Arial,sans-serif; display:flex; flex-direction:column; }
+    #toolbar { display:flex; gap:8px; padding:10px; background:var(--panel); border-bottom:1px solid var(--line); align-items:center; flex-wrap:wrap; }
+    .btn { padding:8px 12px; background:#444; color:#fff; border:0; border-radius:6px; cursor:pointer; }
+    .btn:disabled { opacity:.55; cursor:default; }
+    .note { opacity:.8; font-size:.9rem; margin-left:auto; }
+    #viewport { flex:1; position:relative; overflow:hidden; }
+    canvas { display:block; width:100%; height:100%; }
+    /* HUD подсказка */
+    .hint {
+      position:absolute; left:12px; bottom:12px; background:#0007; color:#fff; padding:8px 10px;
+      border:1px solid #ffffff30; border-radius:6px; font-size:.85rem; line-height:1.4;
+      pointer-events:none; user-select:none;
+    }
+    /* активная кнопка мультивыбора */
+    .active {
+      background: #4caf50;
+    }
+
+    /* Боковая панель с предустановленными изображениями окон */
+    #sidebar {
+      position: absolute;
+      top: 50px; /* под тулбаром */
+      left: 0;
+      bottom: 0;
+      width: 110px;
+      background: var(--panel);
+      border-right: 1px solid var(--line);
+      overflow-y: auto;
+      display: none; /* появится после загрузки фасада */
+      z-index: 100;
+    }
+    #sidebar .thumbnail, #sidebar .add-custom {
+      width: 90px;
+      height: 90px;
+      margin: 8px 10px;
+      border-radius: 6px;
+      overflow: hidden;
+      cursor: pointer;
+    }
+    #sidebar .thumbnail {
+      border: 1px solid var(--line);
+    }
+    #sidebar .thumbnail img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    #sidebar .add-custom {
+      border: 1px dashed var(--accent);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 32px;
+      color: var(--accent);
+    }
+
+    /* Выделение выбранных цветов в палитрах */
+    .color-box.selected-color {
+      outline: 2px solid var(--accent);
+    }
+    .global-color.selected-global-color {
+      outline: 2px solid var(--accent);
+    }
+  </style>
+</head>
+<body>
+  <div id="toolbar">
+    <button id="btnLoadFacade" class="btn">Загрузить фасад</button>
+    <button id="btnLoadWindow" class="btn" disabled>Загрузить окно</button>
+    <button id="btnReset" class="btn" disabled>Сброс вида</button>
+    <button id="btnCopy" class="btn" disabled>Копировать</button>
+    <button id="btnFlip" class="btn" disabled>Отзеркалить</button>
+    <!-- Кнопка удаления выбранного окна. Отображается, если есть выделенный объект -->
+    <button id="btnDelete" class="btn" disabled>Удалить</button>
+    <button id="btnUndo" class="btn" disabled>Отмена</button>
+    <button id="btnRedo" class="btn" disabled>Вперед</button>
+    <button id="btnSave" class="btn" disabled>Сохранить PNG</button>
+    <button id="btnMulti" class="btn">Мультивыбор</button>
+    <!-- Кнопка для включения режима разметки проёма (указания углов проёма перед загрузкой окна) -->
+    <button id="btnMark" class="btn" disabled>Разметка проёма</button>
+    <!-- Группа кнопки ластика и всплывающего выбора размера.  Используем position:relative, чтобы панель размера могла позиционироваться поверх тулбара. -->
+    <span id="eraserGroup" style="display:flex; align-items:center; gap:4px;">
+      <button id="btnErase" class="btn" disabled>Ластик</button>
+    </span>
+    <!-- Кнопка для перехода к фасадному калькулятору. Размещена в тулбаре. -->
+    <button class="btn" onclick="window.location.href='facade_calculator_modified.html'">К калькулятору</button>
+    <!-- подсказку перенесём ниже, чтобы она не мешала расположению кнопок -->
+    <input id="inpFacade" type="file" accept="image/*" hidden>
+    <input id="inpWindow" type="file" accept="image/*" hidden>
+  </div>
+  <!-- Строка с подсказкой по горячим клавишам перенесена под тулбар -->
+  <div class="note" style="padding:4px 10px; background:var(--panel); border-bottom:1px solid var(--line); font-size:.9rem; opacity:.8;">
+    Колесо — зум к курсору • Alt/ПКМ/средняя — панорамирование • Delete — удалить выбранное • Копия/отзеркаливание работают с выделенным или несколькими окнами
+  </div>
+
+  <!-- Панель управления размером ластика. Показывается только при активном режиме ластика. -->
+  <!-- Панель ластика по умолчанию скрыта. display:flex устанавливается скриптом при активации ластика. -->
+  <div id="eraserPanel" style="display:none; padding:6px 10px; background:var(--panel); border-bottom:1px solid var(--line); font-size:.9rem; color:#eee; align-items:center; gap:8px; white-space:nowrap;">
+    <label for="eraserSize" style="margin-right:4px;">Размер ластика:</label>
+    <input id="eraserSize" type="range" min="1" max="300" value="20" style="margin:0 4px; width:160px;">
+    <span id="eraserSizeVal">20</span>px
+  </div>
+
+    <!-- Элемент управления размером ластика находится рядом с кнопкой ластика и показывается только в активном режиме. -->
+    <!-- Контейнер eraserControls будет вставлен в eraserGroup. -->
+  <!-- Боковая панель с предустановленными изображениями окон -->
+  <div id="sidebar"></div>
+  <div id="viewport"></div>
+  <div class="hint">Удерживайте Alt (или ПКМ/средняя) и тяните — панорама.<br>Тяните зелёные точки — углы окна. Щёлк по окну — выбрать/перетащить. Нажмите "Мультивыбор" для выбора нескольких окон.</div>
+
+  <!-- PixiJS -->
+  <script src="https://cdn.jsdelivr.net/npm/pixi.js@7.4.0/dist/pixi.min.js"></script>
+  <script>
+  (function() {
+    const vp = document.getElementById('viewport');
+    const app = new PIXI.Application({
+      background: '#2b2b2b',
+      resizeTo: vp,
+      antialias: true,
+      autoDensity: true
+    });
+    vp.appendChild(app.view);
+
+    // Слои: world (масштаб/пан), hud (ручки, без масштабирования)
+    const world = new PIXI.Container();
+    const hud   = new PIXI.Container();
+    app.stage.addChild(world);
+    app.stage.addChild(hud);
+    hud.interactive = true;
+    hud.interactiveChildren = true;
+
+    // Чтобы отслеживать клики по пустому месту и снимать выделение,
+    // делаем stage интерактивной.
+    app.stage.interactive = true;
+
+    // Состояние
+    let facadeTex = null, facadeSprite = null;
+    let imgW = 0, imgH = 0;          // размер исходного изображения фасада (px)
+    let baseScale = 1;               // масштаб "вписать"
+    let zoom = 1;                    // дополнительный зум пользователя
+    let isPanning = false, panStart = null, worldStart = null;
+    const windows = [];              // { mesh, tex, verts:[x0,y0,x1,y1,x2,y2,x3,y3] in image px, handles:[g0..g3] }
+    const selectedWins = [];         // массив выбранных окон
+    let multiSelect = false;
+    const minZoom = 0.2, maxZoom = 7;
+
+    // ------------- Режим разметки проёма -------------
+    // При активном режиме пользователь ставит четыре точки на изображении фасада,
+    // чтобы указать углы проёма. После выбора всех точек и загрузки изображения окна
+    // новый объект будет искажен по указанному четырёхугольнику.  Промежуточные точки
+    // отображаются поверх холста в hud слое.  markGraphics — графический контейнер,
+    // который рисует линии и точки, markPoints — список точек в координатах изображения,
+    // isMarking — флаг режима.
+    let isMarking = false;
+    let markPoints = [];
+    let markGraphics = null;
+
+    // Глобальные переменные для ластика. Объявлены заранее, чтобы их можно было
+    // использовать в функциях, определённых выше (например, onMeshDown).
+    let isErasing = false;
+    let eraserRadius = 20;
+    let isErasingDrag = false;
+    let erasedSomething = false;
+
+    // ------------ История для Undo/Redo ------------
+    const history = [];
+    let historyIndex = -1;
+    let isRestoring = false;
+
+    function snapshotState() {
+      // Сохраняем состояние всех окон и камеры
+      const winStates = windows.map(win => ({
+        tex: win.tex,
+        verts: Array.from(win.verts)
+      }));
+      const selectedIndices = selectedWins.map(w => windows.indexOf(w));
+      return {
+        windows: winStates,
+        worldX: world.position.x,
+        worldY: world.position.y,
+        zoom,
+        selectedIndices
+      };
+    }
+
+    function pushState() {
+      if (isRestoring) return;
+      const state = snapshotState();
+      // Отбрасываем историю впереди текущего индекса
+      history.splice(historyIndex + 1);
+      history.push(state);
+      historyIndex = history.length - 1;
+      updateHistoryButtons();
+    }
+
+    function applyState(state) {
+      isRestoring = true;
+      // Удаляем все существующие окна
+      windows.slice().forEach(w => {
+        w.mesh.destroy(true);
+        w.handles.forEach(h => h.destroy(true));
+      });
+      windows.length = 0;
+      selectedWins.length = 0;
+      // восстановление окон
+      state.windows.forEach(ws => {
+        addWindowFromVerts(ws.tex, new Float32Array(ws.verts));
+      });
+      // восстановление камеры
+      zoom = state.zoom;
+      world.scale.set(baseScale * zoom);
+      world.position.set(state.worldX, state.worldY);
+      // восстановление выделения
+      state.selectedIndices.forEach(i => {
+        const w = windows[i];
+        if (w) selectedWins.push(w);
+      });
+      updateButtonsState();
+      updateHandleVisibility();
+      updateAllHandles();
+      isRestoring = false;
+    }
+
+    function updateHistoryButtons() {
+      const btnUndo = document.getElementById('btnUndo');
+      const btnRedo = document.getElementById('btnRedo');
+      if (btnUndo && btnRedo) {
+        btnUndo.disabled = historyIndex <= 0;
+        btnRedo.disabled = historyIndex >= history.length - 1;
+      }
+    }
+
+    // DOM
+    const btnLoadFacade = document.getElementById('btnLoadFacade');
+    const btnLoadWindow = document.getElementById('btnLoadWindow');
+    const btnReset      = document.getElementById('btnReset');
+    const btnSave       = document.getElementById('btnSave');
+    const btnCopy       = document.getElementById('btnCopy');
+    const btnFlip       = document.getElementById('btnFlip');
+    const btnDelete     = document.getElementById('btnDelete');
+    const btnMulti      = document.getElementById('btnMulti');
+    const inpFacade     = document.getElementById('inpFacade');
+    const inpWindow     = document.getElementById('inpWindow');
+    const btnUndo       = document.getElementById('btnUndo');
+    const btnRedo       = document.getElementById('btnRedo');
+    const sidebar       = document.getElementById('sidebar');
+    const btnMark       = document.getElementById('btnMark');
+
+    // базовые имена типов окон (без суффикса цвета).
+    // Для каждого базового имени существует три цветовых варианта:
+    //  - бежевый (по умолчанию) с суффиксом '', файлы: ok1.png … ok11.png
+    //  - белый с суффиксом 'w', файлы: ok1w.png … ok11w.png
+    //  - коричневый с суффиксом 'b', файлы: ok1b.png … ok11b.png
+    const baseNames = [
+      'ok1','ok2','ok3','ok4','ok5',
+      'ok6','ok7','ok8','ok9','ok10','ok11'
+    ];
+
+    // Содержит base64‑кодированные изображения для миниатюр окон.
+    // Список включает имеющиеся варианты файлов в папке с этим HTML.
+    // Это позволяет загружать изображения без обращения к файловой системе,
+    // что обходит ограничения CORS при работе по file://.
+    const baseImages = {
+      'ok1.png': 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAMgAAADICAIAAAAiOjnJAAACV0lEQVR4nO3dsW3DMABFQSrwqNJU1q5Ok8IwkMp+IC3cTfCLB5Idt8e+D/i0n9kDuCZhkRAWCWGREBYJYZEQFglhkRAWCWGREBYJYZEQFglhkRAWCWGREBYJYZEQFglhkRAWCWGREBYJYZEQFglhkRAWCWGREBYJYZEQFglhkRAWCWGREBYJYZEQFglhkRAWCWGREBYJYZEQFglhkRAWCWGREBYJYZEQFglhkbjNHvBnO8/ZE65jhY+3nFgkhEVCWCRWeWM9W+GJ8HVWe6SuGNYYY9zvsxd8leOYveCVq5CEsEgIi4SwSAiLhLBICIuEsEgIi4SwSAiLhLBICIuEsEgIi4SwSAiLhLBICIuEsEgIi4SwSAiLhLBICIuEsEgIi4SwSAiLhLBICIuEsEgIi4SwSAiLhLBICIuEsEgIi4SwSAiLhLBICIuEsEgIi4SwSAiLhLBICIuEsEgIi4SwSAiLhLBICIuEsEgIi4SwSAiLhLBICIuEsEgIi4SwSAiLhLBICIuEsEgIi4SwSNxmD/jHccxewFtWDGs7z9kTeJerkISwSAiLxPbY99kbuCAnFglhkRAWCWGREBYJYZEQFglhkRAWCWGREBYJYZEQFglhkRAWCWGREBYJYZEQFglhkRAWCWGREBYJYZEQFglhkRAWCWGREBYJYZEQFglhkRAWCWGREBYJYZEQFglhkRAWCWGREBYJYZEQFglhkRAWCWGREBYJYZEQFolfDYgPKtpdcqMAAAAASUVORK5CYII=',
+      'ok1w.png': 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAMgAAADICAIAAAAiOjnJAAACV0lEQVR4nO3dsW3DMABFQSrwstZA0rh24yIIkMp+IC3cTfCLB5Idt8dxDPi0n9kDuCZhkRAWCWGREBYJYZEQFglhkRAWCWGREBYJYZEQFglhkRAWCWGREBYJYZEQFglhkRAWCWGREBYJYZEQFglhkRAWCWGREBYJYZEQFglhkRAWCWGREBYJYZEQFglhkRAWCWGREBYJYZEQFglhkbjNHvCy7fvsCdexwsdbTiwSwiIhLBKrvLF+W+GJ8HVWe6SuGNYYY9zvsxd8lfOcveAvVyEJYZEQFglhkRAWCWGREBYJYZEQFglhkRAWCWGREBYJYZEQFglhkRAWCWGREBYJYZEQFglhkRAWCWGREBYJYZEQFglhkRAWCWGREBYJYZEQFglhkRAWCWGREBYJYZEQFglhkRAWCWGREBYJYZEQFglhkRAWCWGREBYJYZEQFglhkRAWCWGREBYJYZEQFglhkRAWCWGREBYJYZEQFglhkRAWCWGREBYJYZEQFglhkRAWCWGREBYJYZEQFglhkRAWCWGREBYJYZEQFglhkRAWCWGREBYJYZEQFglhkbjNHvCP85y9gLesGNa277Mn8C5XIQlhkRAWie1xHLM3cEFOLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBJPRWAP8ts6jz0AAAAASUVORK5CYII=',
+      'ok1b.png': 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAMgAAADICAIAAAAiOjnJAAACWElEQVR4nO3dsW3DMABFQTnwROL+I4gzuUkRBOmcB9LC3QS/eCDZ8XGd5wH/7Wv1AO5JWCSERUJYJIRFQlgkhEVCWCSERUJYJIRFQlgkhEVCWCSERUJYJIRFQlgkhEVCWCSERUJYJIRFQlgkhEVCWCSERUJYJIRFQlgkhEVCWCSERUJYJIRFQlgkhEVCWCSERUJYJIRFQlgkhEVCWCSeqwd8G3OunnAfO3y85cQiISwSwiKxyxvrpx2eCB9nt0fqjmEdx3Fe1+oJn2SOsXrCb65CEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiLxXD3gb3OM1RN4y45hjTlXT+BdrkISwiIhLBKP6zxXb+CGnFgkhEVCWCSERUJYJIRFQlgkhEVCWCSERUJYJIRFQlgkhEVCWCSERUJYJIRFQlgkhEVCWCSERUJYJIRFQlgkhEVCWCSERUJYJIRFQlgkhEVCWCSERUJYJIRFQlgkhEVCWCSERUJYJIRFQlgkXqZeD/750tKQAAAAAElFTkSuQmCC',
+      'ok2.png': 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAMgAAADICAIAAAAiOjnJAAACWElEQVR4nO3dsW3DMABFQSrwqNJU1q5Ok8Iw0tkPpIW7CX7xQLLjtj/2AZ/2M3sA1yQsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsErfZA/6c2zl7wnWs8PGWE4uEsEgIi8Qqb6xnKzwRvs5qj9QVwxpj3Md99oRvcoxj9oRXrkISwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCInGbPeB/xzhmT+AtK4Z1bufsCbzLVUhCWCSERWLbH/vsDVyQE4uEsEgIi4SwSAiLhLBICIuEsEgIi4SwSAiLhLBICIuEsEgIi4SwSAiLhLBICIuEsEgIi4SwSAiLhLBICIuEsEgIi4SwSAiLhLBICIuEsEgIi4SwSAiLhLBICIuEsEgIi4SwSAiLhLBICIvELw5SDypLUdSKAAAAAElFTkSuQmCC',
+      'ok2w.png': 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAMgAAADICAIAAAAiOjnJAAACWElEQVR4nO3dsW3DMABFQSrwstZA0rh24yII0tkPpIW7CX7xQLLjdjyOAZ/2M3sA1yQsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsErfZA172bZ894TpW+HjLiUVCWCSERWKVN9ZvKzwRvs5qj9QVwxpj3Md99oRvco5z9oS/XIUkhEVCWCSERUJYJIRFQlgkhEVCWCSERUJYJIRFQlgkhEVCWCSERUJYJIRFQlgkhEVCWCSERUJYJIRFQlgkhEVCWCSERUJYJIRFQlgkhEVCWCSERUJYJIRFQlgkhEVCWCSERUJYJIRFQlgkhEVCWCSERUJYJIRFQlgkhEVCWCSERUJYJIRFQlgkhEVCWCSERUJYJIRFQlgkhEVCWCSERUJYJIRFQlgkhEVCWCSERUJYJIRFQlgkhEVCWCSERUJYJIRFQlgkhEVCWCSERUJYJIRFQlgkhEVCWCSERUJYJIRFQlgkhEVCWCSERUJYJIRFQlgkhEVCWCSEReI2e8D/znHOnsBbVgxr3/bZE3iXq5CEsEgIi8R2PI7ZG7ggJxYJYZEQFglhkRAWCWGREBYJYZEQFglhkRAWCWGREBYJYZEQFglhkRAWCWGREBYJYZEQFglhkRAWCWGREBYJYZEQFglhkRAWCWGREBYJYZEQFglhkRAWCWGREBYJYZEQFglhkRAWCWGREBaJJ0aOD/I0VbhSAAAAAElFTkSuQmCC',
+      'ok2b.png': 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAMgAAADICAIAAAAiOjnJAAACWElEQVR4nO3dsW3DMABFQTnwROL+I4gzuUkRBOmcB9LC3QS/eCDZ8XFe5wH/7Wv1AO5JWCSERUJYJIRFQlgkhEVCWCSERUJYJIRFQlgkhEVCWCSERUJYJIRFQlgkhEVCWCSERUJYJIRFQlgkhEVCWCSERUJYJIRFQlgkhEVCWCSERUJYJIRFQlgkhEVCWCSERUJYJIRFQlgkhEVCWCSeqwd8m2OunnAfO3y85cQiISwSwiKxyxvrpx2eCB9nt0fqjmEdx3Gd1+oJn2TMsXrCb65CEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiIhLBLCIiEsEsIiISwSwiLxXD3gb2OO1RN4y45hzTFXT+BdrkISwiIhLBKP8zpXb+CGnFgkhEVCWCSERUJYJIRFQlgkhEVCWCSERUJYJIRFQlgkhEVCWCSERUJYJIRFQlgkhEVCWCSERUJYJIRFQlgkhEVCWCSERUJYJIRFQlgkhEVCWCSERUJYJIRFQlgkhEVCWCSERUJYJIRFQlgkXqUoD/4Vng9eAAAAAElFTkSuQmCC'
+    };
+
+    // Текущий суффикс цвета для вновь добавляемых окон. '' - бежевый (по умолчанию).
+    //
+    // При запуске очищаем baseImages от встроенных картинок ok*.png. Это позволяет
+    // использовать реальные изображения из той же папки, что и HTML, без
+    // предзашитых base64‑данных. После очистки остаётся только заглушка,
+    // которая будет использована, если файл не найден.
+    Object.keys(baseImages).forEach(key => {
+      if (/^ok\d/.test(key)) delete baseImages[key];
+    });
+    baseImages['placeholder_light_gray_block.png'] = 'placeholder_light_gray_block.png';
+    let currentColorSuffix = '';
+
+    /**
+     * Создаёт палитру выбора цвета над миниатюрами.
+     * При выборе цвета обновляются изображения в боковой панели,
+     * и новые окна будут добавляться с этим суффиксом.
+     */
+    function createSidebarPalette() {
+      const palette = document.createElement('div');
+      palette.id = 'sidebarPalette';
+      palette.style.display = 'flex';
+      palette.style.gap = '6px';
+      palette.style.padding = '8px 6px';
+      palette.style.justifyContent = 'center';
+
+      // определения цветов: суффикс и CSS‑цвет кнопки
+      const paletteColors = [
+        {suffix:'', color:'#d2b48c', name:'Бежевый'},
+        {suffix:'w', color:'#ffffff', name:'Белый'},
+        {suffix:'b', color:'#8b4513', name:'Коричневый'}
+      ];
+
+      paletteColors.forEach(({suffix, color}) => {
+        const btn = document.createElement('div');
+        btn.className = 'color-box';
+        btn.dataset.suffix = suffix;
+        btn.style.width = '20px';
+        btn.style.height = '20px';
+        btn.style.borderRadius = '3px';
+        btn.style.border = '1px solid #888';
+        btn.style.background = color;
+        btn.style.cursor = 'pointer';
+        btn.title = suffix === '' ? 'Бежевый' : (suffix === 'w' ? 'Белый' : 'Коричневый');
+        btn.onclick = () => {
+          currentColorSuffix = btn.dataset.suffix || '';
+          // обновляем выделение в палитре
+          palette.querySelectorAll('.color-box').forEach(el => {
+            el.classList.remove('selected-color');
+          });
+          btn.classList.add('selected-color');
+          // обновляем миниатюры
+          updateSidebarThumbnails();
+        };
+        palette.appendChild(btn);
+      });
+      return palette;
+    }
+
+    /**
+     * Обновляет src у миниатюр в соответствии с выбранным currentColorSuffix.
+     */
+    function updateSidebarThumbnails() {
+      // При смене цвета обновляем src у существующих миниатюр. Сначала пытаемся
+      // отобразить встроенное изображение (из baseImages), затем дефолтный
+      // бежевый вариант, и в конце — оригинальный файл. Если файл отсутствует,
+      // браузер отобразит пустую иконку.
+      const thumbImgs = sidebar.querySelectorAll('.thumbnail img');
+      thumbImgs.forEach(img => {
+        const idxStr = img.parentElement && img.parentElement.dataset.baseIndex;
+        if (idxStr != null) {
+          const idx = parseInt(idxStr, 10);
+          if (!isNaN(idx) && baseNames[idx]) {
+            const fileName = baseNames[idx] + currentColorSuffix + '.png';
+            // если есть base64‑встроенная картинка, используем её; иначе возвращаем
+            // картинку с дефолтным (бежевым) суффиксом; если и она отсутствует,
+            // отображаем сам файл. Это позволит миниатюре показать изображение
+            // из локальной папки, даже если оно не встроено в словарь baseImages.
+            img.src = baseImages[fileName] || baseImages[baseNames[idx] + '.png'] || fileName;
+          }
+        }
+      });
+    }
+
+    // создать миниатюры в боковой панели вместе с палитрой цветов
+    function initSidebar() {
+        // Очищаем содержимое боковой панели и по умолчанию прячем её. Она станет видимой
+        // только после загрузки фасада через updateButtonsState(), как и в исходной версии.
+        sidebar.innerHTML = '';
+        sidebar.style.display = 'none';
+        // Добавляем палитру выбора цвета над миниатюрами
+        const palette = createSidebarPalette();
+        sidebar.appendChild(palette);
+      // Создаём миниатюры для каждого базового типа
+      baseNames.forEach((baseName, idx) => {
+        const div = document.createElement('div');
+        div.className = 'thumbnail';
+        div.dataset.baseIndex = idx;
+        const img = document.createElement('img');
+        {
+          // Вычисляем имя файла для текущего цвета и пытаемся найти встроенную картинку
+          const fileName = baseName + currentColorSuffix + '.png';
+          // Если base64‑встроенная картинка отсутствует, пытаемся отобразить
+          // сам файл. Это позволит увидеть превью изображений, лежащих рядом с HTML.
+          img.src = baseImages[fileName] || baseImages[baseName + '.png'] || fileName;
+        }
+        div.appendChild(img);
+        // При клике по миниатюре создаём окно соответствующего типа и текущего цвета.
+        // Загружаем текстуру из словаря baseImages или используем относительный путь к файлу.
+        div.onclick = async () => {
+          // Ничего не делаем, если фасад ещё не загружен
+          if (!facadeSprite) return;
+          // Определяем имя файла для текущего типа и цвета
+          const fileName = baseNames[idx] + currentColorSuffix + '.png';
+          let src = baseImages[fileName] || baseImages[baseNames[idx] + '.png'];
+          // Если изображение не встроено, пытаемся прочитать локальный файл.
+          // Это сработает в большинстве браузеров при открытии html по file://.
+          if (!src) {
+            try {
+              const response = await fetch(fileName);
+              if (response.ok) {
+                const blob = await response.blob();
+                // Преобразуем blob в Data URI
+                src = await new Promise(resolve => {
+                  const reader = new FileReader();
+                  reader.onload = () => resolve(reader.result);
+                  reader.onerror = () => resolve(null);
+                  reader.readAsDataURL(blob);
+                });
+                // Кэшируем полученный Data URI, чтобы избежать повторной загрузки
+                if (src) baseImages[fileName] = src;
+              }
+            } catch (e) {
+              // игнорируем ошибки чтения
+            }
+          }
+          // Если всё равно нет изображения, используем заглушку
+          if (!src) {
+            src = 'placeholder_light_gray_block.png';
+          }
+          const tex = PIXI.Texture.from(src);
+          const addWindowForTex = () => {
+            if (isMarking && markPoints && markPoints.length === 4) {
+              const sorted = sortMarkPoints(markPoints);
+              const vertsArr = new Float32Array(sorted.length * 2);
+              for (let i = 0; i < sorted.length; i++) {
+                vertsArr[i * 2] = sorted[i].x;
+                vertsArr[i * 2 + 1] = sorted[i].y;
+              }
+              addWindowFromVerts(tex, vertsArr, idx);
+              markPoints = [];
+              isMarking = false;
+              if (btnMark) btnMark.classList.remove('active');
+              drawMarkOverlay();
+            } else {
+              addWindow(tex, idx);
+            }
+          };
+          // Если текстура уже загружена, сразу добавляем окно; иначе ждём завершения загрузки
+          if (tex.baseTexture && tex.baseTexture.valid) addWindowForTex();
+          else tex.baseTexture.once('loaded', addWindowForTex);
+        };
+        sidebar.appendChild(div);
+      });
+      // кнопка для загрузки своего окна
+      const addDiv = document.createElement('div');
+      addDiv.className = 'add-custom';
+      addDiv.textContent = '+';
+      addDiv.title = 'Загрузить своё изображение окна';
+      addDiv.onclick = () => {
+        if (!facadeSprite) return;
+        inpWindow.click();
+      };
+      sidebar.appendChild(addDiv);
+      // Выделяем по умолчанию бежевый цвет
+      const paletteEls = palette.querySelectorAll('.color-box');
+      paletteEls.forEach(el => {
+        if ((el.dataset.suffix || '') === currentColorSuffix) {
+          el.classList.add('selected-color');
+        }
+      });
+    }
+
+    btnLoadFacade.onclick = () => inpFacade.click();
+    btnLoadWindow.onclick = () => inpWindow.click();
+
+    btnCopy.onclick = () => {
+      // дублировать выделенные окна с небольшим смещением
+      if (!facadeSprite) return;
+      const offsetX = imgW * 0.02; // 2% ширины
+      const offsetY = imgH * 0.02;
+      selectedWins.slice().forEach(win => {
+        duplicateWindow(win, offsetX, offsetY);
+      });
+      // фиксация истории
+      pushState();
+    };
+
+    btnFlip.onclick = () => {
+      // отзеркалить выделенные окна по горизонтали
+      selectedWins.forEach(win => {
+        if (!win) return;
+        // вычислить минимум и максимум X среди вершин
+        let minX = Math.min(win.verts[0], win.verts[2], win.verts[4], win.verts[6]);
+        let maxX = Math.max(win.verts[0], win.verts[2], win.verts[4], win.verts[6]);
+        for (let i=0; i<8; i+=2) {
+          const x = win.verts[i];
+          win.verts[i] = maxX - (x - minX);
+        }
+        setMeshVerts(win, win.verts);
+        updateHandles(win);
+      });
+      // фиксация истории
+      pushState();
+    };
+
+    btnMulti.onclick = () => {
+      multiSelect = !multiSelect;
+      btnMulti.classList.toggle('active', multiSelect);
+      // если отключаем мультивыбор, оставить только последний выбранный
+      if (!multiSelect && selectedWins.length > 1) {
+        const last = selectedWins[selectedWins.length - 1];
+        selectedWins.length = 0;
+        selectedWins.push(last);
+      }
+      updateButtonsState();
+      updateHandleVisibility();
+    };
+
+    // Кнопка включения/выключения режима разметки проёма. В этом режиме пользователь
+    // кликает по 4 углам проёма, чтобы задать произвольный четырёхугольник для будущего окна.
+    if (btnMark) {
+      btnMark.onclick = () => {
+        if (!facadeSprite) return;
+        if (isErasing) return;
+        isMarking = !isMarking;
+        btnMark.classList.toggle('active', isMarking);
+        markPoints = [];
+        drawMarkOverlay();
+      };
+    }
+
+    function updateButtonsState() {
+      const anySel = selectedWins.length > 0;
+      btnCopy.disabled = !anySel;
+      btnFlip.disabled = !anySel;
+      if (btnDelete) btnDelete.disabled = !anySel;
+      btnSave.disabled = !facadeSprite;
+      btnReset.disabled = !facadeSprite;
+      btnLoadWindow.disabled = !facadeSprite;
+      // показываем боковую панель только когда загружен фасад
+      if (sidebar) {
+        sidebar.style.display = facadeSprite ? 'block' : 'none';
+      }
+
+      // Кнопка разметки проёма доступна только когда загружен фасад
+      const btnMarkRef = document.getElementById('btnMark');
+      if (btnMarkRef) {
+        btnMarkRef.disabled = !facadeSprite;
+        // Сбрасываем разметку, если фасад отсутствует
+        if (!facadeSprite && (isMarking || markPoints.length)) {
+          isMarking = false;
+          markPoints = [];
+          btnMarkRef.classList.remove('active');
+          drawMarkOverlay();
+        }
+      }
+    }
+
+    /**
+     * Обновляет видимость ручек (зелёных точек) для всех окон.
+     * Ручки показываются только для выбранных окон, чтобы было понятно,
+     * какой объект выбран. У невыбранных окон ручки скрываются.
+     */
+    function updateHandleVisibility() {
+      windows.forEach(win => {
+        const show = selectedWins.includes(win);
+        win.handles.forEach(h => { h.visible = show; });
+      });
+    }
+
+    // ---------- Вспомогательные ----------
+    function toScreen(x, y) { // img px -> screen px
+      return world.toGlobal(new PIXI.Point(x, y));
+    }
+    function toImageSpace(screenX, screenY) { // screen px -> img px
+      return world.toLocal(new PIXI.Point(screenX, screenY));
+    }
+    function centerWorld() {
+      const vw = vp.clientWidth, vh = vp.clientHeight;
+      const contentW = imgW * baseScale * zoom;
+      const contentH = imgH * baseScale * zoom;
+      world.position.set(
+        (vw - contentW) * 0.5,
+        (vh - contentH) * 0.5
+      );
+      updateAllHandles();
+    }
+    function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+    // Обновление масштаба world с привязкой к курсору
+    app.view.addEventListener('wheel', (e) => {
+      if (!facadeSprite) return;
+      e.preventDefault();
+      const rect = app.view.getBoundingClientRect();
+      const cx = e.clientX - rect.left, cy = e.clientY - rect.top;
+      const before = toImageSpace(cx, cy);
+      const factor = e.deltaY < 0 ? 1.12 : 1/1.12;
+      zoom = clamp(zoom * factor, minZoom, maxZoom);
+      world.scale.set(baseScale * zoom);
+      const afterS = toScreen(before.x, before.y);
+      // Сдвигаем так, чтобы под курсором осталась та же точка
+      world.position.x += (cx - afterS.x);
+      world.position.y += (cy - afterS.y);
+      updateAllHandles();
+    }, { passive:false });
+
+    // Панорамирование (Alt + ЛКМ или средняя/ПКМ)
+    app.view.addEventListener('mousedown', (e) => {
+      if (!facadeSprite) return;
+      // Режим разметки: клики ЛКМ по холсту добавляют точки в массив markPoints.  Не
+      // позволяем панорамировать или выбирать окно в этом случае.
+      if (isMarking && e.button === 0 && !isErasing) {
+        // преобразуем координаты указателя в координаты изображения
+        const rect = app.view.getBoundingClientRect();
+        const sx = e.clientX - rect.left;
+        const sy = e.clientY - rect.top;
+        const pos = toImageSpace(sx, sy);
+        // Добавляем точку (храним максимум 4 последние)
+        markPoints.push({ x: pos.x, y: pos.y });
+        if (markPoints.length > 4) markPoints.shift();
+        drawMarkOverlay();
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      const isPan = (e.button === 1 || e.button === 2 || (e.button===0 && e.altKey));
+      // Не начинаем панорамирование, если включён ластик
+      if (isErasing) return;
+      if (isPan) {
+        e.preventDefault();
+        isPanning = true;
+        panStart = { x:e.clientX, y:e.clientY };
+        worldStart = { x:world.position.x, y:world.position.y };
+      }
+    });
+    window.addEventListener('mousemove', (e) => {
+      if (!isPanning) return;
+      const dx = e.clientX - panStart.x;
+      const dy = e.clientY - panStart.y;
+      world.position.set(worldStart.x + dx, worldStart.y + dy);
+      updateAllHandles();
+    });
+    window.addEventListener('mouseup', ()=> { isPanning=false; });
+
+    // ---------- Загрузка фасада ----------
+    inpFacade.onchange = () => {
+      const file = inpFacade.files[0];
+      if (!file) return;
+      const url = URL.createObjectURL(file);
+      facadeTex = PIXI.Texture.from(url);
+      facadeTex.baseTexture.on('loaded', () => {
+        imgW = facadeTex.width;
+        imgH = facadeTex.height;
+        // Очистить сцену
+        world.removeChildren();
+        hud.removeChildren();
+        windows.length = 0;
+        selectedWins.length = 0;
+
+        // Сбросить режим разметки и очистить разметку при смене фасада
+        if (isMarking || markPoints.length > 0) {
+          isMarking = false;
+          markPoints = [];
+          const btnMarkRef = document.getElementById('btnMark');
+          if (btnMarkRef) btnMarkRef.classList.remove('active');
+          drawMarkOverlay();
+        }
+
+        facadeSprite = new PIXI.Sprite(facadeTex);
+        facadeSprite.position.set(0,0);
+        facadeSprite.scale.set(1);       // В world координаты = пиксели изображения
+        world.addChild(facadeSprite);
+
+        // Базовый масштаб "вписать"
+        baseScale = Math.min(vp.clientWidth / imgW, vp.clientHeight / imgH);
+        zoom = 1;
+        world.scale.set(baseScale * zoom);
+        centerWorld();
+
+        updateButtonsState();
+        updateHandleVisibility();
+        // начало новой истории для этой сцены
+        pushState();
+      });
+    };
+
+    // ---------- Загрузка окна ----------
+    inpWindow.onchange = () => {
+      const file = inpWindow.files[0];
+      if (!file) return;
+      const url = URL.createObjectURL(file);
+      const tex = PIXI.Texture.from(url);
+      tex.baseTexture.on('loaded', () => {
+        // Если пользователь разметил проём (четыре точки), строим окно по этим вершинам
+        if (markPoints && markPoints.length === 4) {
+          // Сортируем точки в порядке A(0,0),B(1,0),C(1,1),D(0,1)
+          const sorted = sortMarkPoints(markPoints);
+          const vertsArr = new Float32Array(sorted.length * 2);
+          for (let i=0; i<sorted.length; i++) {
+            vertsArr[i*2] = sorted[i].x;
+            vertsArr[i*2+1] = sorted[i].y;
+          }
+          addWindowFromVerts(tex, vertsArr);
+          // Очистить разметку и режим
+          markPoints = [];
+          isMarking = false;
+          if (btnMark) btnMark.classList.remove('active');
+          drawMarkOverlay();
+        } else {
+          // стандартное добавление
+          addWindow(tex);
+        }
+      });
+      // Сбрасываем значение input, чтобы можно было выбрать тот же файл снова
+      inpWindow.value = '';
+    };
+
+    function addWindow(tex, baseIndex = null) {
+      // Начальный размер окна: 25% ширины фасада, с учётом пропорций
+      const W = imgW * 0.25;
+      const ratio = tex.height / tex.width;
+      let H = W * ratio;
+      if (H > imgH * 0.25) H = imgH * 0.25;
+      const cx = imgW * 0.5, cy = imgH * 0.45;
+      const x0 = cx - W/2, y0 = cy - H/2;
+
+      const verts = new Float32Array([ x0,y0,  x0+W,y0,  x0+W,y0+H,  x0,y0+H ]);
+      return addWindowFromVerts(tex, verts, baseIndex);
+    }
+
+    function addWindowFromVerts(tex, verts, baseIndex = null) {
+      const uvs   = new Float32Array([ 0,0, 1,0, 1,1, 0,1 ]);
+      const idx   = new Uint16Array([ 0,1,2, 0,2,3 ]);
+      const mesh  = new PIXI.SimpleMesh(tex, verts.slice(0), uvs, idx);
+      mesh.cursor = 'move';
+      mesh.interactive = true;
+      // We'll assign win after creation
+      const win = { mesh, tex, verts: verts.slice(0), handles: [], baseIndex };
+      mesh.on('pointerdown', (ev)=> onMeshDown(ev, win));
+      world.addChild(mesh);
+      // Ручки
+      for (let i=0; i<4; i++) {
+        const g = new PIXI.Graphics();
+        g.beginFill(0x4caf50).drawCircle(0,0,8).endFill();
+        g.cursor = 'pointer';
+        g.interactive = true;
+        g.on('pointerdown', (ev)=> onHandleDown(ev, win, i));
+        hud.addChild(g);
+        win.handles.push(g);
+      }
+      windows.push(win);
+      selectWindow(win);
+      // Сохраняем состояние после добавления нового окна
+      pushState();
+      return win;
+    }
+
+    function duplicateWindow(win, offsetX, offsetY) {
+      const newVerts = new Float32Array(win.verts.length);
+      for (let i=0;i<8;i+=2) {
+        newVerts[i]   = win.verts[i] + offsetX;
+        newVerts[i+1] = win.verts[i+1] + offsetY;
+      }
+      const newWin = addWindowFromVerts(win.tex, newVerts, win.baseIndex != undefined ? win.baseIndex : null);
+      return newWin;
+    }
+
+    function selectWindow(win) {
+      if (!win) return;
+      if (multiSelect) {
+        // В режиме мультивыбора добавляем в выбор, если ещё не выбран.
+        // Повторный клик по уже выбранному окну не снимает его с выделения,
+        // чтобы не нарушать перетаскивание. Снять выделение можно
+        // кликом по пустому месту или выключив мультивыбор.
+        if (!selectedWins.includes(win)) {
+          selectedWins.push(win);
+        }
+      } else {
+        // одиночный выбор заменяет текущий выбор
+        selectedWins.length = 0;
+        selectedWins.push(win);
+      }
+      // поднять выбранный mesh/ручки
+      if (selectedWins.includes(win)) {
+        world.setChildIndex(win.mesh, world.children.length - 1);
+        win.handles.forEach(h => hud.setChildIndex(h, hud.children.length - 1));
+      }
+      updateButtonsState();
+      updateAllHandles();
+      updateHandleVisibility();
+    }
+
+    function setMeshVerts(win, verts) {
+      // Обновление вершин SimpleMesh (PIXI v7)
+      const buf = win.mesh.geometry.getBuffer('aVertexPosition');
+      buf.data.set(verts);
+      buf.update();
+    }
+
+    function updateHandles(win) {
+      const V = win.verts;
+      for (let i=0;i<4;i++) {
+        const p = toScreen(V[i*2], V[i*2+1]);
+        win.handles[i].position.set(p.x, p.y);
+      }
+    }
+    function updateAllHandles() {
+      windows.forEach(updateHandles);
+      // Также обновляем отрисовку разметки проёма, если она активна
+      drawMarkOverlay();
+    }
+
+    /**
+     * Отрисовывает временную разметку проёма: соединяет отмеченные точки линиями и рисует
+     * маркеры. Используется в режиме разметки, когда пользователь выбирает четыре угла
+     * отверстия под окно. Все координаты хранятся в markPoints в пространстве изображения,
+     * поэтому необходимо преобразовать их в экранные координаты через world.toGlobal().
+     */
+    function drawMarkOverlay() {
+      if (!hud) return;
+      // Создаём графический объект при первом обращении
+      if (!markGraphics) {
+        markGraphics = new PIXI.Graphics();
+        hud.addChild(markGraphics);
+      }
+      markGraphics.clear();
+      // Рисуем только когда режим активен или есть точки
+      if (!isMarking && markPoints.length === 0) {
+        return;
+      }
+      // Рисуем линии между точками (замкнутый четырёхугольник при 4 точках)
+      markGraphics.lineStyle(2, 0xffffff, 0.7);
+      const screenPts = markPoints.map(p => world.toGlobal(new PIXI.Point(p.x, p.y)));
+      if (screenPts.length > 0) {
+        markGraphics.moveTo(screenPts[0].x, screenPts[0].y);
+        for (let i = 1; i < screenPts.length; i++) {
+          markGraphics.lineTo(screenPts[i].x, screenPts[i].y);
+        }
+        // Замыкаем, если уже 3 и более точек
+        if (screenPts.length > 2) {
+          markGraphics.lineTo(screenPts[0].x, screenPts[0].y);
+        }
+      }
+      // Рисуем сами точки
+      markGraphics.lineStyle(0);
+      markGraphics.beginFill(0x4caf50);
+      screenPts.forEach(pt => {
+        markGraphics.drawCircle(pt.x, pt.y, 5);
+      });
+      markGraphics.endFill();
+    }
+
+    /**
+     * Сортирует четыре точки проёма в правильном порядке для билинейного отображения.
+     * Возвращает массив из четырёх точек, начиная с верхнего левого угла и идя
+     * по часовой стрелке. Если точек меньше четырёх, возвращается копия исходного
+     * массива без изменений.
+     * @param {Array<{x:number,y:number}>} pts
+     * @returns {Array<{x:number,y:number}>}
+     */
+    function sortMarkPoints(pts) {
+      /**
+       * Сортировка четырёх точек произвольного четырёхугольника так, чтобы они
+       * соответствовали порядку UV (0,0)->(1,0)->(1,1)->(0,1). Используем
+       * классическое разделение по сумме и разности координат: минимальная
+       * сумма (x+y) — верхний левый угол, максимальная сумма — нижний правый,
+       * минимальная разность (y-x) — верхний правый, максимальная разность —
+       * нижний левый. Такая методика широко применяется для перспективных
+       * преобразований и гарантирует корректную ориентацию без отражения.
+       */
+      if (!pts || pts.length !== 4) return pts ? pts.slice(0) : [];
+      const arr = pts.slice();
+      // Инициализируем углы первым элементом
+      let tl = arr[0], tr = arr[0], br = arr[0], bl = arr[0];
+      let minSum = tl.x + tl.y, maxSum = minSum;
+      let minDiff = tl.y - tl.x, maxDiff = minDiff;
+      for (let i = 1; i < arr.length; i++) {
+        const p = arr[i];
+        const sum = p.x + p.y;
+        const diff = p.y - p.x;
+        if (sum < minSum) {
+          minSum = sum;
+          tl = p;
+        }
+        if (sum > maxSum) {
+          maxSum = sum;
+          br = p;
+        }
+        if (diff < minDiff) {
+          minDiff = diff;
+          tr = p;
+        }
+        if (diff > maxDiff) {
+          maxDiff = diff;
+          bl = p;
+        }
+      }
+      return [tl, tr, br, bl];
+    }
+
+
+    // ---------- Перетаскивание окна целиком ----------
+    let drag = null;
+    function onMeshDown(ev, win) {
+      ev.stopPropagation();
+      // Если режим ластика активен, не начинаем перетаскивание
+      if (isErasing) {
+        return;
+      }
+      // выбор окна (или добавление в выбор в режиме мульти)
+      selectWindow(win);
+      // Получаем позицию указателя относительно canvas
+      const rect = app.view.getBoundingClientRect();
+      const sx = ev.clientX - rect.left;
+      const sy = ev.clientY - rect.top;
+      const start = toImageSpace(sx, sy);
+      // Если несколько окон выбрано, и клик по окну, которое уже в выборе,
+      // начинаем групповое перемещение. Для одиночного выбранного окна — обычный перетяг.
+      if (multiSelect && selectedWins.length > 1 && selectedWins.includes(win)) {
+        // сохраняем начальные вершины для каждого выбранного окна
+        const starts = selectedWins.map(w => new Float32Array(w.verts));
+        drag = {
+          type: 'multi-move',
+          wins: selectedWins.slice(),
+          start,
+          startVertsList: starts
+        };
+      } else {
+        drag = {
+          type: 'move',
+          win,
+          start,
+          startVerts: new Float32Array(win.verts)
+        };
+      }
+      window.addEventListener('pointermove', onDragMove);
+      window.addEventListener('pointerup', onDragEnd, { once:true });
+    }
+
+    // ---------- Перетаскивание угла ----------
+    function onHandleDown(ev, win, corner) {
+      ev.stopPropagation();
+      // Если активен ластик, не изменяем углы
+      if (isErasing) return;
+      // При редактировании угла всегда работаем с одним окном.
+      // Если выбрано несколько окон (мультивыбор), оставим только
+      // текущее окно в списке выделенных. Это предотвращает
+      // неадекватное перемещение нескольких углов одновременно.
+      if (selectedWins.length > 1) {
+        selectedWins.length = 0;
+        selectedWins.push(win);
+        updateButtonsState();
+        updateHandleVisibility();
+      }
+      selectWindow(win);
+      // Получаем позицию указателя относительно canvas
+      const rect = app.view.getBoundingClientRect();
+      const sx = ev.clientX - rect.left;
+      const sy = ev.clientY - rect.top;
+      const start = toImageSpace(sx, sy);
+      drag = {
+        type:'corner', win, corner,
+        start,
+        startVerts: new Float32Array(win.verts)
+      };
+      window.addEventListener('pointermove', onDragMove);
+      window.addEventListener('pointerup', onDragEnd, { once:true });
+    }
+
+    function onDragMove(e) {
+      if (!drag) return;
+      // Получаем позицию указателя относительно canvas для преобразования в координаты изображения
+      const rect = app.view.getBoundingClientRect();
+      const sx = e.clientX - rect.left;
+      const sy = e.clientY - rect.top;
+      const p = toImageSpace(sx, sy);
+      if (drag.type === 'move') {
+        const win = drag.win;
+        const V0 = drag.startVerts;
+        const V  = win.verts;
+        const dx = p.x - drag.start.x;
+        const dy = p.y - drag.start.y;
+        for (let i=0;i<8;i+=2) {
+          V[i]   = V0[i] + dx;
+          V[i+1] = V0[i+1] + dy;
+        }
+        setMeshVerts(win, V);
+        updateHandles(win);
+      } else if (drag.type === 'multi-move') {
+        const dx = p.x - drag.start.x;
+        const dy = p.y - drag.start.y;
+        // перемещаем каждый выбранный объект относительно его начальных вершин
+        drag.wins.forEach((w, idx) => {
+          const startVerts = drag.startVertsList[idx];
+          const V = w.verts;
+          for (let i=0;i<8;i+=2) {
+            V[i]   = startVerts[i] + dx;
+            V[i+1] = startVerts[i+1] + dy;
+          }
+          setMeshVerts(w, V);
+          updateHandles(w);
+        });
+      } else {
+        // corner
+        const win = drag.win;
+        const V = win.verts;
+        const i = drag.corner*2;
+        V[i]   = p.x;
+        V[i+1] = p.y;
+        setMeshVerts(win, V);
+        updateHandles(win);
+      }
+    }
+    function onDragEnd() {
+      // завершение перетаскивания — сохраняем состояние
+      if (drag) {
+        pushState();
+      }
+      drag = null;
+      window.removeEventListener('pointermove', onDragMove);
+    }
+
+    // ---------- Клавиши ----------
+    window.addEventListener('keydown', (e)=>{
+      if (e.key === 'Delete' && selectedWins.length > 0) {
+        // Удалить все выбранные окна
+        selectedWins.slice().forEach(win => {
+          win.mesh.destroy(true);
+          win.handles.forEach(h=>h.destroy(true));
+          const idx = windows.indexOf(win);
+          if (idx>=0) windows.splice(idx,1);
+        });
+        selectedWins.length = 0;
+        updateButtonsState();
+        updateHandleVisibility();
+        // фиксация истории
+        pushState();
+      }
+      if (e.key === 'Escape') { drag = null; }
+
+      // Горячая клавиша Ctrl+Z — отмена последнего действия
+      if ((e.key === 'z' || e.key === 'Z') && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        // Вызываем отмену только если есть история назад
+        if (historyIndex > 0) {
+          historyIndex--;
+          applyState(history[historyIndex]);
+          updateHistoryButtons();
+        }
+      }
+    });
+
+    // ---------- Кнопки ----------
+    btnReset.onclick = ()=> {
+      if (!facadeSprite) return;
+      zoom = 1;
+      world.scale.set(baseScale);
+      centerWorld();
+      pushState();
+    };
+    btnSave.onclick  = ()=> saveImage();
+
+    // Кнопка удаления. Удаляет выбранные окна, как клавиша Delete
+    if (btnDelete) {
+      btnDelete.onclick = () => {
+        if (selectedWins.length === 0) return;
+        // Удаляем все выбранные окна
+        selectedWins.slice().forEach(win => {
+          win.mesh.destroy(true);
+          win.handles.forEach(h => h.destroy(true));
+          const idx = windows.indexOf(win);
+          if (idx >= 0) windows.splice(idx, 1);
+        });
+        selectedWins.length = 0;
+        updateButtonsState();
+        updateHandleVisibility();
+        // сохраняем историю
+        pushState();
+      };
+    }
+
+    // Undo/Redo buttons
+    if (btnUndo) {
+      btnUndo.onclick = () => {
+        if (historyIndex > 0) {
+          historyIndex--;
+          applyState(history[historyIndex]);
+          updateHistoryButtons();
+        }
+      };
+    }
+    if (btnRedo) {
+      btnRedo.onclick = () => {
+        if (historyIndex < history.length - 1) {
+          historyIndex++;
+          applyState(history[historyIndex]);
+          updateHistoryButtons();
+        }
+      };
+    }
+
+    function saveImage() {
+      if (!facadeSprite) return;
+      const renderer = app.renderer;
+      const prevHud = hud.visible;
+      // скрываем HUD чтобы маркеры не попали в экспорт
+      hud.visible = false;
+      // Временная renderTexture размера исходного фасада (пиксели)
+      const rt = PIXI.RenderTexture.create({ width: imgW, height: imgH });
+      const prevScale = world.scale.clone();
+      const prevPos   = world.position.clone();
+      world.scale.set(1);       // рендерим 1:1 в пикселях изображения
+      world.position.set(0,0);
+      renderer.render(world, { renderTexture: rt, clear:true });
+      // Восстановление вида
+      world.scale.copyFrom(prevScale);
+      world.position.copyFrom(prevPos);
+      hud.visible = prevHud;
+      const canvas = renderer.extract.canvas(rt);
+      rt.destroy(true);
+      const link = document.createElement('a');
+      link.download = 'facade.png';
+      link.href = canvas.toDataURL('image/png');
+      link.click();
+    }
+
+    // при загрузке обновляем кнопки
+    updateButtonsState();
+    updateHandleVisibility();
+    updateHistoryButtons();
+
+    // создаём миниатюры
+    initSidebar();
+
+    // создаём глобальную палитру для перекрашивания уже добавленных окон
+    createGlobalPalette();
+
+    // Если пользователь кликает по пустому месту (не по окну/ручке), снимаем выделение
+    app.stage.on('pointerdown', (ev) => {
+      // Если событие было остановлено в onMeshDown/onHandleDown, то не снимаем выделение
+      // Target будет либо world/hud/stage, если клик по пустому месту
+      // Если активен режим ластика, не снимаем выделение
+      if (isErasing) return;
+      if (selectedWins.length > 0) {
+        // клик по пустому месту - снимаем выделение
+        selectedWins.length = 0;
+        updateButtonsState();
+        updateHandleVisibility();
+      }
+    });
+
+    /* === Добавление функциональности ластика === */
+    // Получаем DOM элементы для ластика
+    const btnErase = document.getElementById('btnErase');
+    // Панель для управления размером ластика, размещённая под тулбаром
+    const eraserPanel = document.getElementById('eraserPanel');
+    const eraserSizeInput = document.getElementById('eraserSize');
+    const eraserSizeVal = document.getElementById('eraserSizeVal');
+
+    // Инициализация состояния ластика из значения ползунка
+    eraserRadius = eraserSizeInput ? parseInt(eraserSizeInput.value) : 20;
+
+    // Переопределяем addWindowFromVerts для поддержки канвы и ластика
+    const origAddWindowFromVerts = addWindowFromVerts;
+    addWindowFromVerts = function(tex, verts, baseIndex = null) {
+      // Создаём канву соответствующего размера
+      const canvas = document.createElement('canvas');
+      canvas.width = tex.width;
+      canvas.height = tex.height;
+      const ctx = canvas.getContext('2d');
+      // Создаём текстуру из канвы
+      const editableTex = PIXI.Texture.from(canvas);
+      // Функция копирования изображения в канву
+      const copyToCanvas = () => {
+        try {
+          const src = tex.baseTexture.resource && (tex.baseTexture.resource.source || tex.baseTexture.resource.element);
+          if (src) {
+            ctx.drawImage(src, 0, 0, canvas.width, canvas.height);
+            editableTex.baseTexture.update();
+          }
+        } catch (err) {}
+      };
+      if (tex.baseTexture.valid) copyToCanvas();
+      else tex.baseTexture.once('loaded', copyToCanvas);
+      // Создаём mesh
+      const uvs = new Float32Array([0,0, 1,0, 1,1, 0,1]);
+      const idx = new Uint16Array([0,1,2, 0,2,3]);
+      const mesh = new PIXI.SimpleMesh(editableTex, verts.slice(0), uvs, idx);
+      mesh.cursor = 'move';
+      mesh.interactive = true;
+      const win = { mesh, tex: editableTex, verts: verts.slice(0), handles: [], canvas, ctx, baseIndex };
+      mesh.on('pointerdown', (ev) => onMeshDown(ev, win));
+      world.addChild(mesh);
+      // Создаём ручки
+      for (let i=0; i<4; i++) {
+        const g = new PIXI.Graphics();
+        g.beginFill(0x4caf50).drawCircle(0,0,8).endFill();
+        g.cursor = 'pointer';
+        g.interactive = true;
+        g.on('pointerdown', (ev) => onHandleDown(ev, win, i));
+        hud.addChild(g);
+        win.handles.push(g);
+      }
+      windows.push(win);
+      selectWindow(win);
+      // Сохраняем состояние
+      pushState();
+      return win;
+    };
+
+    // Переопределяем updateButtonsState для поддержки ластика
+    const origUpdateButtonsState = updateButtonsState;
+    updateButtonsState = function() {
+      origUpdateButtonsState();
+      const anySel = selectedWins.length > 0;
+      if (btnErase) {
+        btnErase.disabled = !(facadeSprite && anySel);
+        btnErase.classList.toggle('active', isErasing && !btnErase.disabled);
+      }
+      if (eraserPanel) {
+        // Показываем панель выбора размера, когда активен режим стирания
+        eraserPanel.style.display = isErasing ? 'flex' : 'none';
+      }
+    };
+
+    // Переопределяем snapshotState, чтобы сохранять изображение каждого окна
+    const origSnapshotState = snapshotState;
+    snapshotState = function() {
+      const winStates = windows.map(win => ({
+        verts: Array.from(win.verts),
+        data: win.canvas ? win.canvas.toDataURL() : null,
+        baseIndex: (typeof win.baseIndex !== 'undefined' ? win.baseIndex : null)
+      }));
+      const selectedIndices = selectedWins.map(w => windows.indexOf(w));
+      return {
+        windows: winStates,
+        worldX: world.position.x,
+        worldY: world.position.y,
+        zoom,
+        selectedIndices
+      };
+    };
+
+    // Переопределяем applyState для восстановления изображений
+    const origApplyState = applyState;
+    applyState = function(state) {
+      isRestoring = true;
+      // удалить существующие окна
+      windows.slice().forEach(w => {
+        w.mesh.destroy(true);
+        w.handles.forEach(h => h.destroy(true));
+      });
+
+      // --------------------------------------------------------------
+      // Отладочный обработчик ошибок. Если во время выполнения
+      // произойдёт необработанное исключение, оно будет отображено
+      // поверх интерфейса. Это облегчит диагностику проблем при
+      // загрузке и добавлении окон из боковой панели.
+      window.addEventListener('error', function(e) {
+        try {
+          // Создаём (или переиспользуем) элемент для отображения ошибок
+          let ov = document.getElementById('errOverlay');
+          if (!ov) {
+            ov = document.createElement('div');
+            ov.id = 'errOverlay';
+            ov.style.position = 'fixed';
+            ov.style.top = '0';
+            ov.style.left = '0';
+            ov.style.right = '0';
+            ov.style.padding = '6px';
+            ov.style.background = 'rgba(255,0,0,0.8)';
+            ov.style.color = '#fff';
+            ov.style.fontSize = '14px';
+            ov.style.zIndex = '99999';
+            document.body.appendChild(ov);
+          }
+          ov.textContent = 'Ошибка: ' + e.message + ' (' + e.filename + ':' + e.lineno + ':' + e.colno + ')';
+        } catch(err) {
+          // Если даже отображение ошибки вызывает исключение, делаем ничего
+        }
+      });
+      windows.length = 0;
+      selectedWins.length = 0;
+      // восстановление окон
+      state.windows.forEach(ws => {
+        let texToUse = null;
+        if (ws.data) texToUse = PIXI.Texture.from(ws.data);
+        else texToUse = ws.tex;
+        if (texToUse) {
+          addWindowFromVerts(texToUse, new Float32Array(ws.verts), ws.baseIndex != undefined ? ws.baseIndex : null);
+        }
+      });
+      // восстановление камеры
+      zoom = state.zoom;
+      world.scale.set(baseScale * zoom);
+      world.position.set(state.worldX, state.worldY);
+      // восстановление выделения
+      state.selectedIndices.forEach(i => {
+        const w = windows[i];
+        if (w) selectedWins.push(w);
+      });
+      updateButtonsState();
+      updateHandleVisibility();
+      updateAllHandles();
+      isRestoring = false;
+    };
+
+    // Обработчик изменения размера ластика
+    if (eraserSizeInput) {
+      eraserSizeInput.addEventListener('input', () => {
+        eraserRadius = parseInt(eraserSizeInput.value) || 1;
+        if (eraserSizeVal) eraserSizeVal.textContent = eraserRadius;
+      });
+    }
+
+    // Обработчик нажатия на кнопку ластика
+    if (btnErase) {
+      btnErase.addEventListener('click', () => {
+        if (btnErase.disabled) return;
+        // Переключаем режим ластика
+        isErasing = !isErasing;
+        // При включении ластика отключаем мультивыбор и интерактивность окон,
+        // сбрасываем текущее перетаскивание, чтобы объект не двигался.
+        if (isErasing) {
+          multiSelect = false;
+          btnMulti.classList.remove('active');
+          // Отключаем интерактивность, чтобы клики по окну не вызывали перетаскивание
+          world.interactiveChildren = false;
+          hud.interactiveChildren = false;
+          // Очищаем перетаскивание
+          if (drag) {
+            drag = null;
+            window.removeEventListener('pointermove', onDragMove);
+          }
+        } else {
+          // Включаем обратно интерактивность после выключения ластика
+          world.interactiveChildren = true;
+          hud.interactiveChildren = true;
+        }
+        updateButtonsState();
+      });
+    }
+
+    // Функции для рисования ластиком
+    // Определение barycentric координат в треугольнике. Возвращает веса [w1,w2,w3], либо null, если точка вне треугольника.
+    function barycentric(px, py, ax, ay, bx, by, cx, cy) {
+      // Вычисляем площади через векторное произведение
+      const v0x = bx - ax, v0y = by - ay;
+      const v1x = cx - ax, v1y = cy - ay;
+      const v2x = px - ax, v2y = py - ay;
+      const den = v0x * v1y - v1x * v0y;
+      if (den === 0) return null;
+      const a = (v2x * v1y - v1x * v2y) / den;
+      const b = (v0x * v2y - v2x * v0y) / den;
+      const c = 1 - a - b;
+      // Проверяем, что точка внутри треугольника (включая границу)
+      if (a >= -1e-6 && b >= -1e-6 && c >= -1e-6) {
+        return [a, b, c];
+      }
+      return null;
+    }
+
+    // Получить координаты u,v внутри окна по точке в координатах изображения. Возвращает null, если точка вне окна.
+    /**
+     * Инвертирует билинейное отображение четырёхугольника на текстуру.
+     *
+     * Каждое окно представляет собой произвольный четырёхугольник с вершинами
+     * A,B,C,D, которым соответствуют координаты (u,v): A(0,0), B(1,0), C(1,1), D(0,1).
+     * Пиксели внутри этого окна получаются по билинейной интерполяции:
+     *   P(u,v) = A + (B - A) u + (D - A) v + (A - B - D + C) u v
+     * Чтобы найти (u,v) по заданной точке pos, используем метод Ньютона.
+     *
+     * @param {Object} pos Координаты точки (x,y) в системе изображения
+     * @param {Float32Array} V Вершины окна: [ax,ay, bx,by, cx,cy, dx,dy]
+     * @returns {Object|null} Объект {u,v} с координатами в диапазоне [0,1], либо null, если точка вне окна
+     */
+    function getUVFromPos(pos, V) {
+      const ax = V[0], ay = V[1];
+      const bx = V[2], by = V[3];
+      const cx = V[4], cy = V[5];
+      const dx = V[6], dy = V[7];
+      // Предварительные вычисления
+      const ABx = bx - ax, ABy = by - ay;
+      const ADx = dx - ax, ADy = dy - ay;
+      const Kx  = ax - bx - dx + cx;
+      const Ky  = ay - by - dy + cy;
+      // старт с центра
+      let u = 0.5;
+      let v = 0.5;
+      for (let iter = 0; iter < 5; iter++) {
+        // значение функции (текущие координаты точки)
+        const Fx = ax + ABx * u + ADx * v + Kx * u * v;
+        const Fy = ay + ABy * u + ADy * v + Ky * u * v;
+        const rx = Fx - pos.x;
+        const ry = Fy - pos.y;
+        if (Math.abs(rx) + Math.abs(ry) < 1e-3) break;
+        // производные
+        const dFdu_x = ABx + Kx * v;
+        const dFdu_y = ABy + Ky * v;
+        const dFdv_x = ADx + Kx * u;
+        const dFdv_y = ADy + Ky * u;
+        // детерминант якобиана
+        const det = dFdu_x * dFdv_y - dFdv_x * dFdu_y;
+        if (Math.abs(det) < 1e-6) break;
+        const du = ( dFdv_y * rx - dFdu_y * ry) / det;
+        const dv = (-dFdv_x * rx + dFdu_x * ry) / det;
+        u -= du;
+        v -= dv;
+      }
+      // выход за границу
+      if (u < -0.01 || u > 1.01 || v < -0.01 || v > 1.01) return null;
+      u = Math.max(0, Math.min(1, u));
+      v = Math.max(0, Math.min(1, v));
+      return { u, v };
+    }
+
+    function eraseAtPointer(e) {
+      if (!isErasing || selectedWins.length === 0) return;
+      const rect = app.view.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+      const pos = toImageSpace(x, y);
+      selectedWins.forEach(win => {
+        const V = win.verts;
+        const uv = getUVFromPos(pos, V);
+        if (uv && uv.u >= 0 && uv.u <= 1 && uv.v >= 0 && uv.v <= 1) {
+          const px = uv.u * win.canvas.width;
+          const py = uv.v * win.canvas.height;
+          const ctx = win.ctx;
+          ctx.save();
+          ctx.globalCompositeOperation = 'destination-out';
+          ctx.beginPath();
+          ctx.arc(px, py, eraserRadius, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+          win.tex.baseTexture.update();
+        }
+      });
+    }
+    function eraserPointerMove(e) {
+      if (!isErasingDrag) return;
+      eraseAtPointer(e);
+      erasedSomething = true;
+    }
+    function eraserPointerEnd() {
+      if (isErasingDrag) {
+        window.removeEventListener('pointermove', eraserPointerMove);
+        isErasingDrag = false;
+        if (erasedSomething) {
+          erasedSomething = false;
+          pushState();
+        }
+      }
+    }
+    function startEraser(e) {
+      if (!isErasing || selectedWins.length === 0) return;
+      // При начале стирания сбрасываем текущее перетаскивание, чтобы не двигать объект
+      if (drag) {
+        drag = null;
+        window.removeEventListener('pointermove', onDragMove);
+      }
+      isErasingDrag = true;
+      erasedSomething = false;
+      eraseAtPointer(e);
+      // Слушаем перемещение/окончание, чтобы продолжать стирать пока зажата кнопка
+      window.addEventListener('pointermove', eraserPointerMove);
+      window.addEventListener('pointerup', eraserPointerEnd, { once:true });
+    }
+    // Запуск стирания по клику левой кнопкой
+    app.view.addEventListener('pointerdown', (e) => {
+      if (isErasing && e.button === 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        startEraser(e);
+      }
+    }, { passive:false });
+
+    // Переопределяем saveImage для улучшенного качества
+    const origSaveImage = saveImage;
+    saveImage = function() {
+      if (!facadeSprite) return;
+      const renderer = app.renderer;
+      const prevHud = hud.visible;
+      hud.visible = false;
+      const rt = PIXI.RenderTexture.create({ width: imgW, height: imgH, resolution: 2 });
+      const prevScale = world.scale.clone();
+      const prevPos = world.position.clone();
+      world.scale.set(1);
+      world.position.set(0,0);
+      renderer.render(world, { renderTexture: rt, clear:true });
+      world.scale.copyFrom(prevScale);
+      world.position.copyFrom(prevPos);
+      hud.visible = prevHud;
+      const canvas = renderer.extract.canvas(rt);
+      rt.destroy(true);
+      const link = document.createElement('a');
+      link.download = 'facade.png';
+      link.href = canvas.toDataURL('image/png');
+      link.click();
+    };
+
+    // Обновляем кнопки состояния после инициализации ластика
+    updateButtonsState();
+  })();
+  </script>
+</body>
+</html>
